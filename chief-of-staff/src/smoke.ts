@@ -1,4 +1,3 @@
-import { InMemoryMemoryService } from '@kuralle-agents/core';
 import { buildAgents } from './agents.js';
 import { knowledgeConfig } from './knowledge.js';
 import { loadTemplateEnv, resolveTemplateModel } from '../lib/mocks/runtime/model.js';
@@ -13,7 +12,6 @@ runTemplateConversation({
 	defaultAgentId: 'coordinator',
 	model,
 	knowledge: knowledgeConfig,
-	memoryService: new InMemoryMemoryService(),
 	prompts: [
 		'What commitments are overdue this week?',
 		'Brief me on my 1:1 with bob@acme.example tomorrow.',

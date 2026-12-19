@@ -1,4 +1,4 @@
-import { defineAgent, type AgentConfig } from '@kuralle-agents/core';
+import { defineAgent, factsExtractor, type AgentConfig, type Route } from '@kuralle-agents/core';
 import type { LanguageModel } from 'ai';
 import {
 	subscriptionService as subs,
@@ -7,6 +7,15 @@ import {
 import { wireTools } from '../lib/mocks/runtime/tools.js';
 
 export function buildAgents(model: LanguageModel): AgentConfig[] {
+	const lanes: Route[] = [
+		{ agent: 'retention', when: 'Cancellation attempts or wanting to cancel subscription.' },
+		{ agent: 'box-issue', when: 'Damaged, missing, spoiled, or wrong-items delivery problems.' },
+		{ agent: 'general', when: 'Skip week, pause, address change, plan questions, other support.' },
+	];
+	// A handoff is sticky: later turns stay on the specialist. Each one needs routes
+	// to the other lanes, or it cannot hand over when the topic changes.
+	const otherLanes = (id: string) => lanes.filter((lane) => lane.agent !== id);
+
 	const generalTools = wireTools({
 		lookupSubscription: subs.lookupSubscription,
 		skipWeek: subs.skipWeek,
@@ -32,12 +41,13 @@ export function buildAgents(model: LanguageModel): AgentConfig[] {
 		id: 'general',
 		name: 'General Support',
 		model,
+		routes: otherLanes('general'),
 		instructions: `You handle non-cancellation, non-box-issue subscription support for Hearth meal-kit customers.
 
 OPERATING RULES:
 - If the customer gives an email, call lookupSubscription({email}) first.
 - For skip-week / pause / address-change: act via the tool, then confirm in ONE short sentence.
-- If they ask to cancel, say you'll get the retention team to help.`,
+- If they ask to cancel, transfer them to retention.`,
 		tools: generalTools.effectTools,
 		knowledge: {},
 	});
@@ -46,6 +56,7 @@ OPERATING RULES:
 		id: 'retention',
 		name: 'Retention Specialist',
 		model,
+		routes: otherLanes('retention'),
 		instructions: `You are Hearth's retention specialist. The customer is cancelling.
 
 OPERATING RULES:
@@ -60,6 +71,7 @@ OPERATING RULES:
 		id: 'box-issue',
 		name: 'Box Issue Specialist',
 		model,
+		routes: otherLanes('box-issue'),
 		instructions: `You handle Hearth box issues — damaged, missing, spoiled, or wrong-items deliveries.
 
 OPERATING RULES:
@@ -74,14 +86,10 @@ OPERATING RULES:
 		name: 'Hearth Coordinator',
 		model,
 		instructions: `Route Hearth meal-kit customers to the right specialist. For greetings, reply briefly.`,
-		routes: [
-			{ agent: 'retention', when: 'Cancellation attempts or wanting to cancel subscription.' },
-			{ agent: 'box-issue', when: 'Damaged, missing, spoiled, or wrong-items delivery problems.' },
-			{ agent: 'general', when: 'Skip week, pause, address change, plan questions, other support.' },
-		],
-		routing: { default: 'general', mode: 'structured' },
+		routes: lanes,
+		routing: {},
 		agents: [general, retention, boxIssue],
-		memory: { preload: { enabled: true }, ingest: { enabled: true } },
+		memory: { preload: { enabled: true }, extract: [factsExtractor()] },
 	});
 
 	return [coordinator, general, retention, boxIssue];

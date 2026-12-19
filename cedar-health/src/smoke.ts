@@ -1,4 +1,3 @@
-import { InMemoryMemoryService } from '@kuralle-agents/core';
 import { buildAgents } from './agents.js';
 import { knowledgeConfig } from './knowledge.js';
 import { loadTemplateEnv, resolveTemplateModel } from '../lib/mocks/runtime/model.js';
@@ -28,7 +27,6 @@ async function runSmoke(): Promise<void> {
 				defaultAgentId: 'coordinator',
 				model,
 				knowledge: knowledgeConfig,
-				memoryService: new InMemoryMemoryService(),
 				prompts,
 			});
 			return;

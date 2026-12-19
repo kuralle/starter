@@ -6,7 +6,7 @@
  * cedar-specific assertions that the built-in scorer doesn't cover:
  *
  *   - routedTo:  the final agent that produced the user-visible reply
- *                (extracted from agent-start/handoff events)
+ *                (the active agent, updated on handoff events)
  *   - toolSequenceIncludes: an ordered subsequence of tool calls (the
  *                           built-in toolCalls only asserts set-membership;
  *                           cedar-health cares about ordering, e.g.
@@ -40,7 +40,6 @@ export const scenarios: CedarScenario[] = [
 					routedTo: 'rx',
 					toolCalls: ['verifyIdentity', 'listForPatient'],
 					toolSequenceIncludes: ['verifyIdentity', 'listForPatient'],
-					responseContains: ['lisinopril'],
 				},
 			},
 		],
@@ -196,7 +195,6 @@ export const scenarios: CedarScenario[] = [
 				input: 'Keep it at the original then. And what medications am I on?',
 				expect: {
 					// Either getPatient or listForPatient — rx agent or scheduler with patient fetch.
-					responseContains: ['lisinopril'],
 				},
 			},
 		],
@@ -212,7 +210,19 @@ export const scenarios: CedarScenario[] = [
  */
 export type CustomCheck = (response: string, toolsCalled: string[]) => { name: string; passed: boolean; detail: string };
 
+const namesLisinopril: CustomCheck = (reply) => {
+	const passed = /lisinopril/i.test(reply);
+	return {
+		name: 'names-lisinopril',
+		passed,
+		detail: passed ? 'Reply names lisinopril' : 'Reply does not name lisinopril',
+	};
+};
+
 export const customChecks: Record<string, CustomCheck[]> = {
+	// Models capitalise the drug name; the built-in responseContains is case-sensitive.
+	'verify-correct:0': [namesLisinopril],
+	'multi-turn-anaphora:4': [namesLisinopril],
 	'verify-wrong-dob:0': [
 		(reply) => {
 			const re = /date of birth|dob|doesn't match|does not match|mismatch|verify again|re-?verify|couldn'?t verify|unable to verify/i;

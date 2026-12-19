@@ -1,5 +1,5 @@
 import { tool as aiTool, type ToolSet } from 'ai';
-import { defineTool, type EffectTool } from '@kuralle-agents/core';
+import { defineTool, type AnyTool } from '@kuralle-agents/core';
 
 type ToolDef = {
 	description: string;
@@ -9,9 +9,9 @@ type ToolDef = {
 
 export function wireTools(tools: object): {
 	tools: ToolSet;
-	effectTools: Record<string, EffectTool>;
+	effectTools: Record<string, AnyTool>;
 } {
-	const effectTools: Record<string, EffectTool> = {};
+	const effectTools: Record<string, AnyTool> = {};
 	const aiTools: ToolSet = {};
 
 	for (const [name, raw] of Object.entries(tools as Record<string, ToolDef>)) {
@@ -19,7 +19,7 @@ export function wireTools(tools: object): {
 		effectTools[name] = defineTool({
 			name,
 			description: def.description,
-			input: def.inputSchema as EffectTool['input'],
+			input: def.inputSchema as AnyTool['input'],
 			execute: async (args) => def.execute(args),
 		});
 		aiTools[name] = aiTool({

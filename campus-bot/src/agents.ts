@@ -4,8 +4,10 @@ import {
 	collect,
 	defineAgent,
 	defineFlow,
+	factsExtractor,
 	reply,
 	type AgentConfig,
+	type Route,
 } from '@kuralle-agents/core';
 import type { LanguageModel } from 'ai';
 import {
@@ -114,7 +116,11 @@ function buildAddDropFlow(model: LanguageModel) {
 		maxTurns: 4,
 		instructions: (missing) =>
 			`Collect courseCode and action (add/drop). Missing: ${missing.join(', ') || 'none'}. One short question at a time.`,
-		onComplete: () => routeAction,
+		ask: (missing) =>
+			missing.includes('courseCode')
+				? 'Which course is this for? A code like CS 101 is enough.'
+				: 'Would you like to add this course or drop it?',
+		onComplete: (data) => ({ goto: routeAction.id, data: data as Record<string, unknown> }),
 	});
 
 	return defineFlow({
@@ -135,12 +141,36 @@ function buildAddDropFlow(model: LanguageModel) {
 }
 
 export function buildAgents(model: LanguageModel): AgentConfig[] {
+	const lanes: Route[] = [
+		{
+			agent: 'academic-advisor',
+			when:
+				'Degree planning, course selection, prerequisites, GPA, academic standing, enrollment, schedule advice.',
+		},
+		{
+			agent: 'financial-aid',
+			when: 'Aid packages, scholarships, payment plans, work-study, SAP, balance due, FAFSA.',
+		},
+		{
+			agent: 'wellbeing',
+			when: 'Counseling, mental health, accessibility, food insecurity, Title IX, crisis or distress.',
+		},
+		{
+			agent: 'add-drop-flow',
+			when: 'Add or drop a specific course (course code like CS 101 with add/drop intent).',
+		},
+	];
+	// A handoff is sticky: later turns stay on the specialist. Each one needs routes
+	// to the other lanes, or it cannot hand over when the topic changes.
+	const otherLanes = (id: string) => lanes.filter((lane) => lane.agent !== id);
+
 	const addDropFlow = buildAddDropFlow(model);
 
 	const academicAdvisor = defineAgent({
 		id: 'academic-advisor',
 		name: 'Academic Advisor',
 		model,
+		routes: otherLanes('academic-advisor'),
 		instructions: `You are the student's academic advisor.
 
 OPERATING RULES:
@@ -157,6 +187,7 @@ OPERATING RULES:
 		id: 'financial-aid',
 		name: 'Financial Aid',
 		model,
+		routes: otherLanes('financial-aid'),
 		instructions: `You are the financial aid specialist.
 
 OPERATING RULES:
@@ -172,6 +203,7 @@ OPERATING RULES:
 		id: 'wellbeing',
 		name: 'Wellbeing',
 		model,
+		routes: otherLanes('wellbeing'),
 		instructions: `You are the wellbeing specialist.
 
 OPERATING RULES:
@@ -185,7 +217,9 @@ OPERATING RULES:
 		id: 'add-drop-flow',
 		name: 'Add/Drop',
 		model,
-		instructions: 'Guide the student through adding or dropping a course.',
+		routes: otherLanes('add-drop-flow'),
+		instructions:
+			'Guide the student through adding or dropping a course. Enter the flow only for a new add or drop request; answer thanks and follow-ups directly.',
 		flows: [addDropFlow],
 	});
 
@@ -198,28 +232,10 @@ student to the right specialist. Do not answer substantive academic, financial,
 wellbeing, or add/drop questions yourself — route them.
 
 For greetings or thanks, you may answer briefly without routing.`,
-		routes: [
-			{
-				agent: 'academic-advisor',
-				when:
-					'Degree planning, course selection, prerequisites, GPA, academic standing, enrollment, schedule advice.',
-			},
-			{
-				agent: 'financial-aid',
-				when: 'Aid packages, scholarships, payment plans, work-study, SAP, balance due, FAFSA.',
-			},
-			{
-				agent: 'wellbeing',
-				when: 'Counseling, mental health, accessibility, food insecurity, Title IX, crisis or distress.',
-			},
-			{
-				agent: 'add-drop-flow',
-				when: 'Add or drop a specific course (course code like CS 101 with add/drop intent).',
-			},
-		],
-		routing: { default: 'academic-advisor', mode: 'structured' },
+		routes: lanes,
+		routing: {},
 		agents: [academicAdvisor, financialAid, wellbeing, addDropAgent],
-		memory: { preload: { enabled: true }, ingest: { enabled: true } },
+		memory: { preload: { enabled: true }, extract: [factsExtractor()] },
 	});
 
 	return [coordinator, academicAdvisor, financialAid, wellbeing, addDropAgent];

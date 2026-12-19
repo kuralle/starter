@@ -1,4 +1,4 @@
-import { defineAgent, BuiltinPersonas, composePersonaPrompt, type AgentConfig } from '@kuralle-agents/core';
+import { defineAgent, factsExtractor, BuiltinPersonas, composePersonaPrompt, type AgentConfig, type Route } from '@kuralle-agents/core';
 import type { LanguageModel } from 'ai';
 import {
 	notionService as notion,
@@ -9,6 +9,16 @@ import {
 import { wireTools } from '../lib/mocks/runtime/tools.js';
 
 export function buildAgents(model: LanguageModel): AgentConfig[] {
+	const lanes: Route[] = [
+		{ agent: 'researcher', when: 'Multi-step research spanning 2+ tools.' },
+		{ agent: 'drafter', when: 'Compose email, doc paragraph, or ticket description.' },
+		{ agent: 'summarizer', when: 'Summarize long content into TL;DR + bullets.' },
+		{ agent: 'general', when: 'Direct lookups: calendar, email, ticket, simple Q&A.' },
+	];
+	// A handoff is sticky: later turns stay on the specialist. Each one needs routes
+	// to the other lanes, or it cannot hand over when the topic changes.
+	const otherLanes = (id: string) => lanes.filter((lane) => lane.agent !== id);
+
 	const allTools = wireTools({
 		...notion.notionTools,
 		...linear.linearTools,
@@ -33,18 +43,20 @@ export function buildAgents(model: LanguageModel): AgentConfig[] {
 		id: 'general',
 		name: 'General Assistant',
 		model,
+		routes: otherLanes('general'),
 		instructions: `${composePersonaPrompt(BuiltinPersonas.brief)}
 
 Personal assistant. Direct lookups only — calendar, email, ticket fetches.`,
 		tools: allTools.effectTools,
 		knowledge: {},
-		memory: { preload: { enabled: true }, ingest: { enabled: true } },
+		memory: { preload: { enabled: true }, extract: [factsExtractor()] },
 	});
 
 	const researcher = defineAgent({
 		id: 'researcher',
 		name: 'Researcher',
 		model,
+		routes: otherLanes('researcher'),
 		instructions: `${composePersonaPrompt(BuiltinPersonas.brief)}
 
 Research specialist. Plan tools, synthesize TL;DR + bullets, cite LIN-NNN and page titles.`,
@@ -56,6 +68,7 @@ Research specialist. Plan tools, synthesize TL;DR + bullets, cite LIN-NNN and pa
 		id: 'drafter',
 		name: 'Drafter',
 		model,
+		routes: otherLanes('drafter'),
 		instructions: `${composePersonaPrompt(BuiltinPersonas.brief)}
 
 Compose emails and tickets. ALWAYS use draftReply. NEVER send autonomously.`,
@@ -67,6 +80,7 @@ Compose emails and tickets. ALWAYS use draftReply. NEVER send autonomously.`,
 		id: 'summarizer',
 		name: 'Summarizer',
 		model,
+		routes: otherLanes('summarizer'),
 		instructions: `${composePersonaPrompt(BuiltinPersonas.brief)}
 
 TL;DR + 3-5 bullets + open questions only when needed.`,
@@ -81,15 +95,10 @@ TL;DR + 3-5 bullets + open questions only when needed.`,
 		instructions: `${composePersonaPrompt(BuiltinPersonas.brief)}
 
 Personal AI coordinator. Route requests. You DRAFT, you don't SEND.`,
-		routes: [
-			{ agent: 'researcher', when: 'Multi-step research spanning 2+ tools.' },
-			{ agent: 'drafter', when: 'Compose email, doc paragraph, or ticket description.' },
-			{ agent: 'summarizer', when: 'Summarize long content into TL;DR + bullets.' },
-			{ agent: 'general', when: 'Direct lookups: calendar, email, ticket, simple Q&A.' },
-		],
-		routing: { default: 'general', mode: 'structured' },
+		routes: lanes,
+		routing: {},
 		agents: [general, researcher, drafter, summarizer],
-		memory: { preload: { enabled: true }, ingest: { enabled: true } },
+		memory: { preload: { enabled: true }, extract: [factsExtractor()] },
 	});
 
 	return [coordinator, general, researcher, drafter, summarizer];

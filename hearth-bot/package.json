@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "B2C meal-kit subscription support. Ported from the Floe hearth-bot template; demonstrates per-specialist tool scoping (retention agent gets cancellation tools; box-issue agent gets order-issue tools).",
+  "description": "B2C meal-kit subscription support — per-specialist tool scoping (retention vs box-issue vs general).",
   "scripts": {
     "dev": "tsx src/server.ts",
     "start": "tsx src/server.ts",
@@ -12,15 +12,15 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@ai-sdk/google": "^3.0.0",
-    "@ai-sdk/openai": "^3.0.0",
-    "@kuralle-agents/core": "^0.6.0",
-    "@kuralle-agents/hono-server": "^0.6.0",
+    "@ai-sdk/google": "^4.0.0",
+    "@ai-sdk/openai": "^4.0.0",
+    "@kuralle-agents/core": "^0.27.1",
+    "@kuralle-agents/hono-server": "^0.27.1",
     "@hono/node-server": "latest",
-    "ai": "^6.0.0",
+    "ai": "^7.0.0",
     "dotenv": "^16.4.5",
-    "hono": "4.12.12",
-    "zod": "^3.23.0"
+    "hono": "^4.13.27",
+    "zod": "^4.1.8"
   },
   "devDependencies": {
     "@types/node": "^22.10.10",

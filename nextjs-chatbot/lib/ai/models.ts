@@ -1,4 +1,4 @@
-export const DEFAULT_CHAT_MODEL = "gpt-4o-mini";
+export const DEFAULT_CHAT_MODEL = "gpt-6-luna";
 
 export type ChatModel = {
   id: string;
@@ -9,16 +9,16 @@ export type ChatModel = {
 
 export const chatModels: ChatModel[] = [
   {
-    id: "gpt-4o-mini",
-    name: "GPT-4o Mini",
+    id: "gpt-6-luna",
+    name: "GPT-6 Luna",
     provider: "openai",
     description: "Fast, capable OpenAI model via Kuralle",
   },
   {
-    id: "gpt-4o",
-    name: "GPT-4o",
+    id: "gpt-6.1-terra",
+    name: "GPT-6.1 Terra",
     provider: "openai",
-    description: "OpenAI flagship model via Kuralle",
+    description: "More capable OpenAI model via Kuralle",
   },
 ];
 

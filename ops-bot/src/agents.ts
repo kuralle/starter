@@ -1,4 +1,4 @@
-import { defineAgent, type AgentConfig } from '@kuralle-agents/core';
+import { defineAgent, factsExtractor, type AgentConfig } from '@kuralle-agents/core';
 import type { LanguageModel } from 'ai';
 import {
 	oktaService as okta,
@@ -40,7 +40,7 @@ OPERATING RULES (strict):
 - When in doubt, escalate by filing a ticket — don't make the call yourself.`,
 		tools: opsTools.effectTools,
 		knowledge: {},
-		memory: { preload: { enabled: true }, ingest: { enabled: true } },
+		memory: { preload: { enabled: true }, extract: [factsExtractor()] },
 	});
 
 	return [opsAgent];

@@ -31,20 +31,21 @@ const endNode = reply({
   next: () => ({ end: 'done' }),
 });
 
+const billingNode = collect({
+  id: 'billing',
+  schema: z.object({ issue: z.string() }),
+  onComplete: () => endNode,
+});
+
 const triageNode = withChoices(
   decide({
     id: 'triage',
     instructions: 'How can we help?',
     schema: TriageSchema,
-    decide: (sel) => {
-      if (sel === 'billing') {
-        return collect({
-          id: 'billing',
-          schema: z.object({ issue: z.string() }),
-          onComplete: () => endNode,
-        });
-      }
-      if (sel === 'agent') {
+    decide: (data) => {
+      const { choice } = data as z.infer<typeof TriageSchema>;
+      if (choice === 'billing') return billingNode;
+      if (choice === 'agent') {
         return { escalate: 'support' };
       }
       return endNode;
@@ -61,7 +62,7 @@ const supportFlow = defineFlow({
   name: 'support',
   description: 'WhatsApp support flow',
   start: triageNode,
-  nodes: [triageNode, endNode],
+  nodes: [triageNode, billingNode, endNode],
 });
 
 export type WhatsAppAppOptions = {

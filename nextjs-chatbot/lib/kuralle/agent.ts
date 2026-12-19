@@ -8,7 +8,7 @@ import {
 import { PostgresSessionStore } from "@kuralle-agents/postgres-store";
 import { Pool } from "pg";
 
-const modelId = process.env.OPENAI_MODEL ?? "gpt-4o-mini";
+const modelId = process.env.OPENAI_MODEL ?? "gpt-6-luna";
 
 function createSessionStore(): SessionStore {
   const postgresUrl = process.env.POSTGRES_URL;

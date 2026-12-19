@@ -16,7 +16,6 @@ import dotenv from 'dotenv';
 import { writeFileSync } from 'node:fs';
 import { openai } from '@ai-sdk/openai';
 import { createRuntime, scoreTurn } from '@kuralle-agents/core';
-import type { HarnessHooks, HarnessStreamPart } from '@kuralle-agents/core';
 import { mergeHarnessTools } from '../lib/mocks/runtime/harnessTools.js';
 import { buildAgents } from '../src/agents.js';
 import { knowledgeConfig } from '../src/knowledge.js';
@@ -28,17 +27,17 @@ if (!process.env.OPENAI_API_KEY) {
 }
 
 const N = Number(process.env.EVAL_N ?? 5);
-const MODEL_ID = 'gpt-4.1-mini';
-// gpt-4.1-mini pricing (USD per 1M tokens, as of 2025/2026):
-const PRICE_PER_M_INPUT = 0.40;
-const PRICE_PER_M_OUTPUT = 1.60;
+const MODEL_ID = process.env.OPENAI_MODEL ?? 'gpt-6-luna';
+// gpt-6-luna pricing (USD per 1M tokens, December 2026). Update it with the model.
+const PRICE_PER_M_INPUT = 0.10;
+const PRICE_PER_M_OUTPUT = 0.50;
 
 interface TurnRunResult {
 	turnIndex: number;
 	input: string;
 	response: string;
 	toolsCalled: string[];      // ordered
-	agentTrail: string[];       // agent-start sequence
+	agentTrail: string[];       // starting agent, then handoff targets
 	latencyMs: number;
 	inputTokens: number;
 	outputTokens: number;
@@ -124,14 +123,6 @@ async function runScenarioOnce(
 	scenario: CedarScenario,
 	runIndex: number,
 ): Promise<ScenarioRunResult> {
-	let perTurnUsage: Array<{ input: number; output: number }> = [];
-
-	const hooks: HarnessHooks = {
-		onTokensUpdate: async (_ctx, turn) => {
-			perTurnUsage.push({ input: turn.inputTokens, output: turn.outputTokens });
-		},
-	};
-
 	const model = openai(MODEL_ID) as any;
 	const agentList = buildAgents(model);
 	const runtime = createRuntime({
@@ -139,11 +130,11 @@ async function runScenarioOnce(
 		defaultAgentId: 'coordinator',
 		defaultModel: model,
 		knowledge: knowledgeConfig,
-		hooks,
 		tools: mergeHarnessTools(agentList),
 	});
 
-	let sessionId: string | undefined;
+	const sessionId = crypto.randomUUID();
+	let activeAgent = 'coordinator';
 	const turnResults: TurnRunResult[] = [];
 	let allPassed = true;
 	let totalLatency = 0;
@@ -152,33 +143,39 @@ async function runScenarioOnce(
 
 	for (let i = 0; i < scenario.turns.length; i++) {
 		const turn = scenario.turns[i]!;
-		const usageBefore = perTurnUsage.length;
+		let inTok = 0;
+		let outTok = 0;
 		const startTime = Date.now();
 		let response = '';
 		const toolsCalled: string[] = [];
 		const transitions: Array<{ from: string; to: string }> = [];
-		const agentTrail: string[] = [];
+		// A handoff persists, so a turn starts on the agent that ended the last one.
+		const agentTrail: string[] = [activeAgent];
 
 		try {
-			for await (const part of runtime.stream({ input: turn.input, sessionId })) {
-				const p = part as HarnessStreamPart;
-				if (p.type === 'text-delta') response += p.delta;
-				else if (p.type === 'tool-call') {
-					// Skip the internal handoff tool — it's an implementation detail of TriageAgent.
-					if (p.toolName !== 'handoff_to_agent') toolsCalled.push(p.toolName);
+			const handle = runtime.run({ input: turn.input, sessionId, userId: 'eval-user' });
+			for await (const part of handle.events) {
+				if (part.type === 'text-delta') response += part.payload.delta;
+				else if (part.type === 'tool-call') {
+					// Control tools are not domain calls.
+					if (part.payload.toolName !== 'transfer_to_agent') toolsCalled.push(part.payload.toolName);
 				}
-				else if (p.type === 'flow-transition') transitions.push({ from: p.from, to: p.to });
-				else if (p.type === 'agent-start') agentTrail.push(p.agentId);
-				else if (p.type === 'done') sessionId = p.sessionId;
+				else if (part.type === 'done') {
+					inTok = part.payload.usage?.inputTokens ?? 0;
+					outTok = part.payload.usage?.outputTokens ?? 0;
+				}
+				else if (part.type === 'flow-transition') transitions.push({ from: part.payload.from, to: part.payload.to });
+				else if (part.type === 'handoff') {
+					activeAgent = part.payload.targetAgent;
+					agentTrail.push(activeAgent);
+				}
 			}
+			await handle;
 		} catch (err) {
 			response += `\n[stream-error: ${err instanceof Error ? err.message : String(err)}]`;
 		}
 
 		const latencyMs = Date.now() - startTime;
-		const turnUsage = perTurnUsage.slice(usageBefore);
-		const inTok = turnUsage.reduce((s, u) => s + u.input, 0);
-		const outTok = turnUsage.reduce((s, u) => s + u.output, 0);
 
 		const checks = scoreCedarTurn(turn, response, toolsCalled, transitions, agentTrail, latencyMs, scenario.name, i);
 		const turnPassed = checks.length === 0 ? true : checks.every(c => c.passed);
@@ -356,7 +353,7 @@ function buildReport(aggs: ScenarioAgg[]): string {
 	lines.push('');
 	lines.push(`- Total input tokens: ${totalInputTokens.toLocaleString()}`);
 	lines.push(`- Total output tokens: ${totalOutputTokens.toLocaleString()}`);
-	lines.push(`- Estimated OpenAI spend (gpt-4.1-mini @ $${PRICE_PER_M_INPUT}/M in, $${PRICE_PER_M_OUTPUT}/M out): **$${cost.toFixed(4)}**`);
+	lines.push(`- Estimated OpenAI spend (gpt-6-luna rates: $${PRICE_PER_M_INPUT}/M in, $${PRICE_PER_M_OUTPUT}/M out): **$${cost.toFixed(4)}**`);
 	lines.push('');
 
 	// 6) Recommendations — leave for the calling agent to fill in based on findings.

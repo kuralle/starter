@@ -10,6 +10,6 @@ export interface ResolvedModel {
 export function resolveModel(): ResolvedModel | null {
   const apiKey = process.env.OPENAI_API_KEY?.trim();
   if (!apiKey) return null;
-  const id = process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
+  const id = process.env.OPENAI_MODEL?.trim() || 'gpt-6-luna';
   return { model: createOpenAI({ apiKey })(id), label: `openai:${id}` };
 }

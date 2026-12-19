@@ -7,8 +7,10 @@ import {
 	defineAgent,
 	defineFlow,
 	defineTool,
+	factsExtractor,
 	reply,
 	type AgentConfig,
+	type Route,
 } from '@kuralle-agents/core';
 import type { LanguageModel } from 'ai';
 import {
@@ -27,6 +29,9 @@ const verifyInsuranceInput = z.object({
 const identitySchema = z.object({
 	mrn: z.string().describe('Medical record number, e.g. MRN-100231'),
 	dob: z.string().describe('Date of birth YYYY-MM-DD'),
+	request: z
+		.enum(['view', 'book'])
+		.describe('view: check existing appointments. book: make a new appointment.'),
 });
 
 const appointmentSchema = z.object({
@@ -55,11 +60,11 @@ function buildVerifyInsuranceTool() {
 		input: verifyInsuranceInput,
 		execute: async (args) => {
 			const { mrn, dob, invoiceId } = verifyInsuranceInput.parse(args);
-			const identity = (await fhir.verifyIdentity.execute({ mrn, dob }, { toolCallId: '', messages: [] })) as IdentityResult;
+			const identity = (await fhir.verifyIdentity.execute({ mrn, dob }, { toolCallId: '', messages: [], context: undefined })) as IdentityResult;
 			if (!identity.verified || !identity.patientId) {
 				throw new Error(identity.reason ?? 'identity-not-verified');
 			}
-			const invoice = (await billing.getInvoice.execute({ invoiceId }, { toolCallId: '', messages: [] })) as {
+			const invoice = (await billing.getInvoice.execute({ invoiceId }, { toolCallId: '', messages: [], context: undefined })) as {
 				patientId?: string;
 				insurance?: { carrier: string; memberId: string; copayUsd: number };
 				error?: string;
@@ -70,7 +75,7 @@ function buildVerifyInsuranceTool() {
 			const eligibility = (await billing.verifyInsurance.execute({
 				carrier: invoice.insurance!.carrier,
 				memberId: invoice.insurance!.memberId,
-			}, { toolCallId: '', messages: [] })) as { eligible?: boolean; carrier?: string; copayUsd?: number; reason?: string };
+			}, { toolCallId: '', messages: [], context: undefined })) as { eligible?: boolean; carrier?: string; copayUsd?: number; reason?: string };
 			if (!eligibility.eligible) {
 				throw new Error(eligibility.reason ?? 'insurance-not-eligible');
 			}
@@ -114,15 +119,13 @@ function buildSchedulingFlow(model: LanguageModel) {
 		next: () => ({ end: 'verify_failed' }),
 	});
 
-	const present = action({
+	// `response` is sent as written, so the model cannot alter the appointment details.
+	const present = reply({
 		id: 'present',
-		run: async (state, ctx) => {
-			const id = await ctx.uuid();
-			ctx.emit({ type: 'text-start', id });
-			ctx.emit({ type: 'text-delta', id, delta: formatAppointmentSummary(state) });
-			ctx.emit({ type: 'text-end', id });
-			return { end: 'completed' };
-		},
+		instructions: 'Read the appointment list back to the patient.',
+		response: formatAppointmentSummary,
+		model,
+		next: () => ({ end: 'completed' }),
 	});
 
 	const listAppointments = action({
@@ -133,7 +136,7 @@ function buildSchedulingFlow(model: LanguageModel) {
 			if (result.error) {
 				throw new Error(result.error);
 			}
-			return { goto: present, data: { appointments: result.appointments ?? [] } };
+			return { goto: present.id, data: { appointments: result.appointments ?? [] } };
 		},
 	});
 
@@ -157,7 +160,7 @@ function buildSchedulingFlow(model: LanguageModel) {
 			if (appt.error || !appt.id) {
 				throw new Error(appt.error ?? 'schedule-failed');
 			}
-			return { goto: listAppointments, data: { scheduledAppointment: appt } };
+			return { goto: listAppointments.id, data: { scheduledAppointment: appt } };
 		},
 	});
 
@@ -170,10 +173,16 @@ function buildSchedulingFlow(model: LanguageModel) {
 			`Collect appointment details for a verified patient. Missing: ${missing.join(', ') || 'none'}. ` +
 			`Map provider names to ids (Dr Chen-L → dr-chen-l). Use ISO-8601 for scheduledFor. ` +
 			`Default location: Cedar Health Main Clinic — Room 204 if not specified.`,
-		onComplete: (data, state) => {
-			Object.assign(state, data as Record<string, unknown>);
-			return scheduleAppointment;
+		ask: (missing) => {
+			const labels: Record<string, string> = {
+				provider: 'which provider you would like to see',
+				type: 'the type of visit',
+				scheduledFor: 'the date and time you prefer',
+				location: 'which clinic location suits you',
+			};
+			return `To book this, please tell me ${missing.map((field) => labels[field] ?? field).join(', ')}.`;
 		},
+		onComplete: (data) => ({ goto: scheduleAppointment.id, data: data as Record<string, unknown> }),
 	});
 
 	const verifyIdentity = action({
@@ -183,10 +192,10 @@ function buildSchedulingFlow(model: LanguageModel) {
 			const dob = String(state.dob ?? '');
 			const result = (await ctx.tool('verifyIdentity', { mrn, dob })) as IdentityResult;
 			if (!result.verified || !result.patientId) {
-				return { goto: verifyFailed, data: { verified: false, verifyReason: result.reason } };
+				return { goto: verifyFailed.id, data: { verified: false, verifyReason: result.reason } };
 			}
 			return {
-				goto: collectAppointment,
+				goto: state.request === 'view' ? listAppointments.id : collectAppointment.id,
 				data: { verified: true, patientId: result.patientId },
 			};
 		},
@@ -195,15 +204,20 @@ function buildSchedulingFlow(model: LanguageModel) {
 	const collectIdentity = collect({
 		id: 'collect-identity',
 		schema: identitySchema,
-		required: ['mrn', 'dob'],
+		required: ['mrn', 'dob', 'request'],
 		maxTurns: 4,
 		instructions: (missing) =>
-			`Collect MRN and date of birth before scheduling. Missing: ${missing.join(', ') || 'none'}. ` +
+			`Collect MRN, date of birth, and whether the patient wants to view or book. Missing: ${missing.join(', ') || 'none'}. ` +
 			`One short question at a time.`,
-		onComplete: (data, state) => {
-			Object.assign(state, data as Record<string, unknown>);
-			return verifyIdentity;
+		ask: (missing) => {
+			const labels: Record<string, string> = {
+				mrn: 'your medical record number (MRN)',
+				dob: 'your date of birth',
+				request: 'whether you want to check an appointment or book a new one',
+			};
+			return `Before I can help with appointments, please share ${missing.map((field) => labels[field] ?? field).join(' and ')}.`;
 		},
+		onComplete: (data) => ({ goto: verifyIdentity.id, data: data as Record<string, unknown> }),
 	});
 
 	return defineFlow({
@@ -224,6 +238,16 @@ function buildSchedulingFlow(model: LanguageModel) {
 }
 
 export function buildAgents(model: LanguageModel): AgentConfig[] {
+	const lanes: Route[] = [
+		{ agent: 'scheduler', when: 'Appointment booking, reschedule, cancel.' },
+		{ agent: 'triage-router', when: 'Non-emergency symptom routing.' },
+		{ agent: 'billing', when: 'Billing, insurance eligibility, disputes.' },
+		{ agent: 'rx', when: 'Prescription refills and renewals.' },
+	];
+	// A handoff is sticky: later turns stay on the specialist. Each one needs routes
+	// to the other lanes, or it cannot hand over when the topic changes.
+	const otherLanes = (id: string) => lanes.filter((lane) => lane.agent !== id);
+
 	const fhirTools = wireTools(fhir.patientFhirTools);
 	const rxAgentTools = wireTools({ ...rx.rxTools, ...fhir.patientFhirTools });
 	const billingAgentTools = wireTools({
@@ -237,12 +261,14 @@ export function buildAgents(model: LanguageModel): AgentConfig[] {
 		id: 'scheduler',
 		name: 'Scheduler',
 		model,
+		routes: otherLanes('scheduler'),
 		instructions: `${composePersonaPrompt(BuiltinPersonas.warm)}
 
 Handle appointment scheduling for verified patients.
 
 OPERATING RULES:
-- Use the schedule-visit flow for booking, rescheduling context, or appointment questions.
+- Enter the schedule-visit flow to book a visit, or when the patient's appointments are not in the conversation yet.
+- Once they are listed, answer follow-up questions from the conversation without entering the flow again.
 - Identity verification and patientId threading are handled by the flow — do not call FHIR tools yourself.`,
 		flows: [schedulingFlow],
 		tools: fhirTools.effectTools,
@@ -253,6 +279,7 @@ OPERATING RULES:
 		id: 'triage-router',
 		name: 'Triage Router',
 		model,
+		routes: otherLanes('triage-router'),
 		instructions: `${composePersonaPrompt(BuiltinPersonas.warm)}
 
 DO NOT DIAGNOSE. Map symptoms to SELF_CARE, SCHEDULE_VISIT, NURSE_LINE, or URGENT_CARE. For emergencies, say call 911 only.`,
@@ -263,6 +290,7 @@ DO NOT DIAGNOSE. Map symptoms to SELF_CARE, SCHEDULE_VISIT, NURSE_LINE, or URGEN
 		id: 'billing',
 		name: 'Billing',
 		model,
+		routes: otherLanes('billing'),
 		instructions: `${composePersonaPrompt(BuiltinPersonas.warm)}
 
 Handle billing for verified patients. Use run_verify_insurance when mrn, dob, invoiceId known. Never quote coverage from memory.`,
@@ -274,6 +302,7 @@ Handle billing for verified patients. Use run_verify_insurance when mrn, dob, in
 		id: 'rx',
 		name: 'Pharmacy',
 		model,
+		routes: otherLanes('rx'),
 		instructions: `${composePersonaPrompt(BuiltinPersonas.warm)}
 
 Handle prescription refills. Verify identity first. requestRenewal when no refills remain.`,
@@ -288,15 +317,10 @@ Handle prescription refills. Verify identity first. requestRenewal when no refil
 		instructions: `${composePersonaPrompt(BuiltinPersonas.warm)}
 
 Route patients to specialists. NEVER diagnose. For life-threatening symptoms, tell them to call 911 immediately.`,
-		routes: [
-			{ agent: 'scheduler', when: 'Appointment booking, reschedule, cancel.' },
-			{ agent: 'triage-router', when: 'Non-emergency symptom routing.' },
-			{ agent: 'billing', when: 'Billing, insurance eligibility, disputes.' },
-			{ agent: 'rx', when: 'Prescription refills and renewals.' },
-		],
-		routing: { default: 'scheduler', mode: 'structured' },
+		routes: lanes,
+		routing: {},
 		agents: [scheduler, triageRouter, billingAgent, rxAgent],
-		memory: { preload: { enabled: true }, ingest: { enabled: true } },
+		memory: { preload: { enabled: true }, extract: [factsExtractor()] },
 	});
 
 	return [coordinator, scheduler, triageRouter, billingAgent, rxAgent];

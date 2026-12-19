@@ -77,11 +77,11 @@ export function buildOrderFlow(model: LanguageModel) {
   const end = reply({
     id: 'end',
     model,
-    instructions: ({ state }) => {
-      const r = state.receipt as Receipt | undefined;
-      return r
-        ? `The order is placed. In one short sentence, tell the customer their order number is ${r.orderId}, the total is $${r.total}, and delivery is about ${r.etaMinutes} minutes — then thank them and end.`
-        : 'Thank the customer for their order and end politely, in one short sentence.';
+    instructions: 'Give the customer their order number, total, and delivery time.',
+    // `response` is sent as written, so the model cannot alter the order number or total.
+    response: (state) => {
+      const r = state.receipt as Receipt;
+      return `Your order is placed. Order number ${r.orderId}, total $${r.total}, delivery in about ${r.etaMinutes} minutes. Thank you!`;
     },
     next: () => ({ end: 'order_completed' }),
   });
@@ -94,7 +94,7 @@ export function buildOrderFlow(model: LanguageModel) {
       const order = state.order as OrderItem | undefined;
       if (!order) return initial;
       const receipt = placeOrder(order);
-      return { goto: end, data: { receipt } };
+      return { goto: end.id, data: { receipt } };
     },
   });
 
@@ -110,7 +110,8 @@ export function buildOrderFlow(model: LanguageModel) {
     model,
     instructions: `Read back the full order — the item and its price — and ask the customer to confirm or change it. Use the functions:
 - complete_order when they confirm it is correct
-- revise_order if they want to change something`,
+- revise_order if they want to change something
+When you call either one, write no other text: the next step replies to the customer.`,
     tools: () => buildToolSet({ get_delivery_estimate: getDeliveryEstimate, complete_order: completeOrder, revise_order: reviseOrder }),
     next: (turn) => {
       if (turn.toolResults.some((r) => r.name === 'complete_order')) return place;
@@ -122,11 +123,11 @@ export function buildOrderFlow(model: LanguageModel) {
   const choosePizzaNode = reply({
     id: 'choose_pizza',
     model,
-    instructions: `Take a pizza order. Sizes: small $${MENU.pizza.sizes.small}, medium $${MENU.pizza.sizes.medium}, large $${MENU.pizza.sizes.large}. Types: ${MENU.pizza.types.join(', ')}. Call select_pizza once you have BOTH a size and a type.`,
+    instructions: `Take a pizza order. Sizes: small $${MENU.pizza.sizes.small}, medium $${MENU.pizza.sizes.medium}, large $${MENU.pizza.sizes.large}. Types: ${MENU.pizza.types.join(', ')}. Call select_pizza once you have BOTH a size and a type. When you call it, write no other text: the next step reads the order back.`,
     tools: () => buildToolSet({ get_delivery_estimate: getDeliveryEstimate, select_pizza: selectPizza }),
     next: (turn) => {
       const r = turn.toolResults.find((t) => t.name === 'select_pizza');
-      if (r?.result) return { goto: confirm, data: r.result as Record<string, unknown> };
+      if (r?.result) return { goto: confirm.id, data: r.result as Record<string, unknown> };
       return 'stay';
     },
   });
@@ -134,11 +135,11 @@ export function buildOrderFlow(model: LanguageModel) {
   const chooseSushiNode = reply({
     id: 'choose_sushi',
     model,
-    instructions: `Take a sushi order. $${MENU.sushi.pricePerRoll} per roll. Rolls: ${MENU.sushi.rolls.join(', ')}. Call select_sushi once you have BOTH a count and a roll type.`,
+    instructions: `Take a sushi order. $${MENU.sushi.pricePerRoll} per roll. Rolls: ${MENU.sushi.rolls.join(', ')}. Call select_sushi once you have BOTH a count and a roll type. When you call it, write no other text: the next step reads the order back.`,
     tools: () => buildToolSet({ get_delivery_estimate: getDeliveryEstimate, select_sushi: selectSushi }),
     next: (turn) => {
       const r = turn.toolResults.find((t) => t.name === 'select_sushi');
-      if (r?.result) return { goto: confirm, data: r.result as Record<string, unknown> };
+      if (r?.result) return { goto: confirm.id, data: r.result as Record<string, unknown> };
       return 'stay';
     },
   });
